@@ -1,0 +1,111 @@
+{% extends "admin/base_site.html" %}
+{% load i18n sentinel %}
+
+{% block title %}團隊總覽 | {{ site_title|default:_('Django site admin') }}{% endblock %}
+{% block branding %}{% include "unfold/helpers/site_branding.html" %}{% endblock %}
+
+{% block content %}
+<div class="ms">
+  <div class="ms-head">
+    <div>
+      <h1>團隊總覽</h1>
+      <p class="ms-sub">近 {{ cfg.window_days }} 天 · 公式 v{{ version }} · 8 項各 {{ cfg.item_max|floatformat:0 }} 分 · 越高越好 · 上次同步 {{ status.last_sync_at|tw }}</p>
+    </div>
+    <div class="ms-row">
+      <form method="post" action="{% url 'sync_request' %}">{% csrf_token %}
+        <input type="hidden" name="kind" value="full_sync"><button type="submit" class="ghost">完整同步</button></form>
+      <form method="post" action="{% url 'sync_request' %}">{% csrf_token %}
+        <input type="hidden" name="kind" value="sync">
+        <button type="submit" class="primary"><span class="material-symbols-outlined">sync</span>立即同步</button></form>
+    </div>
+  </div>
+
+  {% if status.last_sync_failed %}<div class="ms-banner" role="alert">上次同步有專案失敗:{{ status.last_sync_failed }}</div>{% endif %}
+  {% if status.last_refresh_error %}<div class="ms-banner" role="alert">最近一次 MR 寫入後的分數重算失敗(資料已保存,下次同步會補算):{{ status.last_refresh_error }}</div>{% endif %}
+  {% if unknown_emails %}<div class="ms-info">有 <strong>{{ unknown_emails }} 個 commit email</strong> 還不知道是誰的,相關的 finding 暫時先算在 MR 作者身上(release MR 上的則不計)。<a class="ms-link" href="{% url 'emails' %}">去指定 →</a></div>{% endif %}
+
+  {% if rating.total and rating.rated < rating.total %}<div class="ms-info"><strong>{{ rating.rated }} / {{ rating.total }}</strong> 個 MR 已逐項打分,其餘面向先顯示「—」。補打分需要連得到 GitLab:執行 <code>python3 -m history rate</code>,或等每日排程(每次最多 40 個)。</div>{% endif %}
+
+  <div class="ms-stats">
+    <div class="ms-stat"><div class="k">團隊總分</div><div class="v">{{ team_score|default_if_none:"—" }}<span class="ms-dim" style="font-size:1rem"> / {{ max_total|floatformat:0 }}</span></div><div class="d">{{ team_coverage }}/8 項已評估{% if team_coverage < 8 %} · 暫定{% endif %}</div></div>
+    <div class="ms-stat"><div class="k">排入評分的成員</div><div class="v">{{ kpi.people }}</div>
+      <div class="d">{% for lv, n in kpi.levels.items %}{{ lv }} {{ n }}{% if not forloop.last %} · {% endif %}{% endfor %}{% if kpi.unrated %} · 資料不足 {{ kpi.unrated }}{% endif %}</div></div>
+    <div class="ms-stat"><div class="k">已打分的 MR</div><div class="v">{{ rating.rated }}<span class="ms-dim" style="font-size:1rem"> / {{ rating.total }}</span></div><div class="d">個人 MR,release 不算</div></div>
+    <div class="ms-stat"><div class="k">計分的 finding</div><div class="v">{{ kpi.findings }}</div><div class="d">已扣除誤判、申訴成立</div></div>
+    <div class="ms-stat"><div class="k">後續 bug</div><div class="v">{{ kpi.confirmed }}<span class="ms-dim" style="font-size:1rem"> / {{ kpi.followups }}</span></div><div class="d">已確認 / 推估</div></div>
+  </div>
+
+  {% if leads %}
+  <section class="ms-group">
+    <div class="ms-group-head"><h2>Team leader</h2><span class="count">{{ leads|length }}</span></div>
+    {% for r in leads %}{% include "reviews/_lead_card.html" %}{% endfor %}
+  </section>
+  {% endif %}
+
+  <section class="ms-group">
+    <div class="ms-group-head"><h2>成員</h2><span class="count">{{ ranked|length }}</span>
+      <span class="hint">每項滿分 {{ cfg.item_max|floatformat:0 }} · 「—」= 還沒評估 · 點一列看評價與每次 MR</span></div>
+    <div class="ms-acc-list">
+      {% include "reviews/_acc_head.html" with score_label="分數" %}
+      {% for r in ranked %}{% include "reviews/_member_acc.html" %}
+      {% empty %}<div class="ms-empty">還沒有資料 — 按「完整同步」,或執行 <code>python3 -m history run --full</code></div>{% endfor %}
+    </div>
+  </section>
+
+  {% include "reviews/_method.html" %}
+
+  <div class="ms-cols">
+    <section class="ms-panel">
+      <div class="ms-panel-head"><h3>評分變動</h3><a class="ms-link" href="{% url 'score_log' %}">全部紀錄 →</a></div>
+      <p class="ms-sub">新 review、重審、申訴、覆核、改公式都會重算,有變才記一筆</p>
+      {% include "reviews/_events.html" with events=events compact=True %}
+    </section>
+    {% if radar %}
+    <section class="ms-panel">
+      <div class="ms-panel-head"><h3>團隊各項分數</h3></div>
+      <p class="ms-sub">每項滿分 {{ cfg.item_max|floatformat:0 }},越外圈越好 · 不含 team leader / 已離職 · 沒有點的軸是還沒評估</p>
+      <div class="ms-radar"><canvas class="chart" data-type="radar" data-value="{{ radar.data }}" data-options="{{ radar.options }}" role="img" aria-label="團隊各項分數的雷達圖"></canvas></div>
+      <ul class="ms-team-items">{% for key, v in team_items.items %}<li><span>{{ v.label }}</span><strong class="{{ v.score|item_cls:cfg.item_max }}">{% if v.score is None %}—{% else %}{{ v.score|floatformat:1 }}{% endif %}</strong></li>{% endfor %}</ul>
+    </section>
+    {% endif %}
+  </div>
+
+  {% if external %}
+  <section class="ms-group">
+    <details class="ms-fold"><summary class="ms-group-head"><h2>非成員</h2><span class="count">{{ external|length }}</span>
+      <span class="hint">別組支援 · 不評分、不打分、不計入團隊平均</span></summary>
+      <ul class="ms-recs" style="margin-top:8px">{% for r in external %}
+        <li class="ms-rec"><div class="ms-rec-main"><p class="ms-rec-title"><a href="{% url 'person' r.author_id %}">{{ r.name|default:r.username }}</a><span>{{ r.username }}</span></p>
+          <ul class="ms-rec-meta"><li>MR {{ r.own_mrs }} · commit {{ r.commits }}</li></ul></div>
+          <span class="ms-tag {{ r.role|tag:'role' }}">非成員</span></li>{% endfor %}</ul>
+    </details>
+  </section>
+  {% endif %}
+
+  {% if departed %}
+  <section class="ms-group">
+    <details class="ms-fold"><summary class="ms-group-head"><h2>已離職</h2><span class="count">{{ departed|length }}</span>
+      <span class="hint">不排入評分、不計入團隊平均</span></summary>
+      <div class="ms-acc-list" style="margin-top:8px">
+        {% include "reviews/_acc_head.html" with score_label="參考" %}
+        {% for r in departed %}{% include "reviews/_member_acc.html" %}{% endfor %}
+      </div>
+    </details>
+  </section>
+  {% endif %}
+
+  <section class="ms-panel">
+    <h3>同步紀錄</h3>
+    <p class="ms-sub">每日 03:30 自動同步;按「立即同步」會在背景執行</p>
+    {% if status.requests %}
+    <table class="ms-mini">
+      <thead><tr><th>種類</th><th>送出</th><th>誰</th><th>狀態</th></tr></thead>
+      <tbody>{% for q in status.requests %}
+        <tr><td>{{ sync_kinds|get:q.kind|default:q.kind }}</td><td class="ms-dim">{{ q.requested_at|tw }}</td><td class="ms-dim">{{ q.requested_by }}</td>
+            <td>{% if q.finished_at %}<details><summary>完成 {{ q.finished_at|tw:"%H:%M" }}</summary><pre>{{ q.result }}</pre></details>{% else %}<span class="ms-tag c-blue">執行中</span>{% endif %}</td></tr>
+      {% endfor %}</tbody>
+    </table>
+    {% else %}<p class="ms-dim" style="margin:0">還沒有從這裡送出過同步</p>{% endif %}
+  </section>
+</div>
+{% endblock %}

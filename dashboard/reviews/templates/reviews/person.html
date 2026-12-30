@@ -1,0 +1,184 @@
+{% extends "admin/base_site.html" %}
+{% load sentinel %}
+{% block title %}{{ title }} | {{ site_title }}{% endblock %}
+
+{% block content %}
+<div class="ms">
+  <a class="ms-crumb" href="{% url 'admin:index' %}"><span class="material-symbols-outlined">arrow_back</span>團隊總覽</a>
+  <div class="ms-head">
+    <div class="ms-who" style="gap:14px">
+      <div>
+        <h1>{% person_tag person.gitlab_id person.name|default:person.username "xl" %}</h1>
+        <p class="ms-sub">{{ person.username }} · {{ role_label }}{% if summary and not lead %} · 近 {{ cfg.window_days }} 天 · 公式 v{{ version }}{% endif %}</p>
+      </div>
+    </div>
+    <form method="post" action="{% url 'set_role' person.gitlab_id %}" class="ms-row">{% csrf_token %}
+      <label for="role" class="ms-dim" style="font-size:0.9rem">身分</label>
+      <select id="role" name="role">{% for key, label in roles.items %}<option value="{{ key }}" {% if role == key %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+      <button type="submit">儲存</button>
+    </form>
+  </div>
+
+  {% if lead %}
+  {% include "reviews/_lead_detail.html" %}
+  {% else %}
+  {% if summary %}
+  <div class="ms-stats">
+    <div class="ms-stat"><div class="k">等級</div>
+      <div class="v" style="font-size:1.25rem">{% if summary.ranked %}<span class="ms-tag lg {{ summary.level|tag:'level' }}">{{ summary.level|default:"資料不足" }}</span>{% else %}<span class="ms-tag lg {{ role|tag:'role' }}">{{ role_label }}</span>{% endif %}</div>
+      <div class="d">{% if not summary.ranked %}不排入評分{% elif summary.next_level %}升 {{ summary.next_level }} 還需要:{{ summary.next_level_misses|join:"、" }}{% elif summary.level %}最高等級{% else %}{{ summary.explain }}{% endif %}</div></div>
+    <div class="ms-stat"><div class="k">{% if summary.ranked %}總分{% else %}參考分數{% endif %}</div><div class="v">{{ summary.score|default_if_none:"—" }}<span class="ms-dim" style="font-size:1rem"> / {{ max_total|floatformat:0 }}</span></div><div class="d">{% for t in track_cols %}<span class="ms-tag {{ t.key|tag:'track' }}">{{ t.label }} {{ t.score|default_if_none:"—" }}</span> {% endfor %}{% if summary.fullstack_bonus %}<span class="ms-tag c-green" title="等級用加分前的 {{ summary.score_before_bonus }}">全端 +{{ summary.fullstack_bonus|floatformat:0 }}</span>{% endif %}{% if summary.sample %} <span class="ms-tag {{ summary.sample|tag:'sample' }}">{{ summary.sample }} · {{ summary.rated_mrs }} 個 MR</span>{% endif %}{% if not track_cols %}{{ summary.coverage }}/8 項已評估{% endif %}</div></div>
+    <div class="ms-stat"><div class="k">已評分的 MR</div><div class="v">{{ summary.rated_mrs }}<span class="ms-dim" style="font-size:1rem"> / {{ summary.own_mrs }}</span></div><div class="d">個人 MR · 沒有 finding {{ summary.clean_mrs }}{% if summary.clean_rate is not None %}({% widthratio summary.clean_rate 1 100 %}%){% endif %}</div></div>
+    <div class="ms-stat"><div class="k">finding</div><div class="v">{{ summary.findings }}</div><div class="d">merge 時可能未處理 {{ summary.escaped }} · 誤判 {{ summary.excluded }} · 回覆已採納 {{ summary.appeal_accepted }} · 重審取代 {{ summary.superseded }}</div></div>
+    <div class="ms-stat"><div class="k">後續 bug</div><div class="v">{{ summary.confirmed_followups }}<span class="ms-dim" style="font-size:1rem"> / {{ summary.followups.fix_mr|add:summary.followups.ai_refind }}</span></div><div class="d">已確認 / 推估</div></div>
+  </div>
+  {% else %}
+  <div class="ms-info">近 {{ cfg.window_days }} 天沒有 MR,所以沒有評分;下面是全部的歷史紀錄。</div>
+  {% endif %}
+
+  {% if summary and summary.reviewed_mrs and role != "departed" and role != "external" %}
+  <section class="ms-panel" style="margin-bottom:20px">
+    <div class="ms-eval-head"><h3>review 摘要</h3>
+      <form method="post" action="{% url 'sync_request' %}">{% csrf_token %}
+        <input type="hidden" name="kind" value="evaluate"><input type="hidden" name="next" value="{{ request.get_full_path }}">
+        <button type="submit" class="ms-btn-secondary"><span class="material-symbols-outlined" aria-hidden="true">refresh</span>重新產生摘要</button></form></div>
+    {% include "reviews/_evaluation.html" with evaluation=evaluation stale=evaluation_stale %}
+  </section>
+  {% endif %}
+
+  <div class="ms-cols">
+    <section class="ms-panel">
+      <h3>各面向分數</h3>
+      <p class="ms-sub">每項滿分 {{ cfg.item_max|floatformat:0 }},越外圈越好 · 灰色虛線是團隊 · 沒有點的軸是還沒評估</p>
+      {% if radar %}<div class="ms-radar"><canvas class="chart" data-type="radar" data-value="{{ radar.data }}" data-options="{{ radar.options }}" role="img" aria-label="各項分數與團隊平均的比較,數值見右側表格"></canvas></div>
+      {% else %}<p class="ms-dim">近 {{ cfg.window_days }} 天沒有被 review 的 MR</p>{% endif %}
+    </section>
+    <section class="ms-panel">
+      <h3>各項分數</h3>
+      <p class="ms-sub">每項滿分 {{ cfg.item_max|floatformat:0 }},資料少時會比較接近 {{ cfg.prior_score }} 分 · 「—」= 還沒評估{% if summary.unclassified %} · 待分類 {{ summary.unclassified }} 則不計分{% endif %}</p>
+      <table class="ms-mini ms-items">
+        <thead><tr><th>面向</th><th aria-hidden="true"></th><th class="ms-num">合計</th>{% for t in track_cols %}<th class="ms-num"><span class="ms-tag {{ t.key|tag:'track' }}">{{ t.label }}</span></th>{% endfor %}<th class="ms-num">評分筆數</th><th class="ms-num">finding</th></tr></thead>
+        <tbody>{% for it in items %}
+          <tr><td>{{ it.label }}</td>
+              <td>{% if it.score is not None %}<div class="ms-bar" aria-hidden="true"><span style="width:{% widthratio it.score cfg.item_max 100 %}%"></span></div>{% endif %}</td>
+              <td class="ms-num {{ it.score|item_cls:cfg.item_max }}">{% if it.score is None %}—{% else %}{{ it.score|floatformat:1 }}{% endif %}</td>
+              {% for v in it.per_track %}<td class="ms-num {{ v|item_cls:cfg.item_max }}">{% if v is None %}—{% else %}{{ v|floatformat:1 }}{% endif %}</td>{% endfor %}
+              <td class="ms-num">{{ it.n }}{% if it.n %}<span class="ms-of">(AI {{ it.rated }})</span>{% endif %}</td>
+              <td class="ms-num">{{ it.count }}{% if it.followups %}<span class="ms-of"> + 後續 {{ it.followups }}</span>{% endif %}</td></tr>
+        {% empty %}<tr><td class="ms-dim">沒有被 review 的 MR</td></tr>{% endfor %}</tbody>
+      </table>
+      <h3 style="margin-top:24px">每月趨勢</h3>
+      <p class="ms-sub">當月 MR 的實際平均分數(1–5 分,沒有往參考分數調整)</p>
+      <table class="ms-mini ms-items">
+        <thead><tr><th>月份</th><th aria-hidden="true"></th><th class="ms-num">平均</th><th class="ms-num">MR</th><th class="ms-num">finding</th></tr></thead>
+        <tbody>{% for t in trend %}
+          <tr><td>{{ t.month }}</td><td><div class="ms-bar" aria-hidden="true"><span style="width:{{ t.bar }}%"></span></div></td>
+              <td class="ms-num {{ t.avg|item_cls:cfg.item_max }}">{{ t.avg|floatformat:1 }}</td><td class="ms-num">{{ t.mrs }}</td><td class="ms-num">{{ t.findings }}</td></tr>
+        {% empty %}<tr><td colspan="5" class="ms-dim">還沒有評分</td></tr>{% endfor %}</tbody>
+      </table>
+    </section>
+  </div>
+
+  {% endif %}
+
+  <section class="ms-group" id="followups">
+    <div class="ms-group-head"><h2>後續 bug</h2><span class="count">{{ shown_followups|length }}</span>
+      <span class="hint">merge 後 {{ cfg.followup_days }} 天內同檔案的 fix MR,或 AI 再次抓到 · 只有「確認」的會扣分</span></div>
+    {% if shown_followups %}
+    <ol class="ms-recs">
+      {% for fu in shown_followups %}
+      <li class="ms-rec">
+        <div class="ms-rec-main">
+          <div class="ms-tags">
+            <span class="ms-tag {{ fu.kind|tag:'kind' }}">{% if fu.kind == "fix_mr" %}fix MR{% else %}AI 再次抓到{% endif %}</span>
+            <span class="ms-tag {{ fu.category|default:'correctness'|tag:'cat' }}">{{ fu.counts_under }}</span>
+            <span class="ms-tag {{ fu.verdict|tag:'verdict' }}">{% if fu.verdict == "confirmed" %}已確認 · −{{ fu.increment }}{% elif fu.verdict == "unrelated" %}不是同一個問題{% else %}待確認 · 不扣分{% endif %}</span>
+          </div>
+          <p class="ms-rec-title"><a href="{{ fu.feature.web_url }}" target="_blank" rel="noopener">{{ fu.feature|short_mr }}</a><span>{{ fu.feature.title }}</span></p>
+          <ul class="ms-rec-meta">
+            <li><span class="material-symbols-outlined" aria-hidden="true">{% if fu.kind == "fix_mr" %}build{% else %}manage_search{% endif %}</span>
+              {% if fu.fix %}<a class="ms-link" href="{{ fu.fix.web_url }}" target="_blank" rel="noopener">{{ fu.fix|short_mr }}</a> {{ fu.fix.title|truncatechars:48 }}{% else %}<a class="ms-link" href="#f{{ fu.source_ref }}">finding #{{ fu.source_ref }}</a>{% endif %}</li>
+            {% if fu.file %}<li><span class="material-symbols-outlined" aria-hidden="true">description</span><code title="{{ fu.file }}">{{ fu.file }}</code></li>{% endif %}
+            {% if fu.days_after is not None %}<li><span class="material-symbols-outlined" aria-hidden="true">schedule</span>merge 後 {{ fu.days_after|floatformat:0 }} 天</li>{% endif %}
+          </ul>
+        </div>
+        <form method="post" action="{% url 'review_followup' person.gitlab_id %}" class="ms-rec-actions">{% csrf_token %}
+          <input type="hidden" name="feature_mr_id" value="{{ fu.feature_mr_id }}"><input type="hidden" name="kind" value="{{ fu.kind }}"><input type="hidden" name="source_ref" value="{{ fu.source_ref }}">
+          {% if fu.verdict != "confirmed" %}<button type="submit" name="verdict" value="confirmed">確認是後續 bug</button>{% endif %}
+          {% if fu.verdict != "unrelated" %}<button type="submit" name="verdict" value="unrelated" class="ghost">不是同一個問題</button>{% endif %}
+        </form>
+      </li>
+      {% endfor %}
+    </ol>
+    {% else %}<p class="ms-empty-block">這個範圍內沒有偵測到後續 bug</p>{% endif %}
+  </section>
+
+  <section class="ms-group" id="findings">
+    <div class="ms-group-head"><h2>Findings</h2><span class="count">{{ shown|length }}</span>
+      <span class="hint">改面向、標記誤判都會留下覆核紀錄,原始資料不會被改</span></div>
+    <form method="get" class="ms-toolbar">
+      <label class="sr-only" for="f-show">範圍</label>
+      <select id="f-show" name="show"><option value="window" {% if show == "window" %}selected{% endif %}>近 {{ cfg.window_days }} 天(計分範圍)</option>
+        <option value="all" {% if show == "all" %}selected{% endif %}>全部歷史</option></select>
+      <label class="sr-only" for="f-cat">面向</label>
+      <select id="f-cat" name="category"><option value="">所有面向</option>
+        {% for key, label in categories.items %}<option value="{{ key }}" {% if category == key %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+      <button type="submit">篩選</button>
+    </form>
+    {% if shown %}
+    <ol class="ms-recs">
+      {% for f in shown %}
+      <li id="f{{ f.note_id }}" class="ms-rec{% if not f.counted %} uncounted{% endif %}">
+        <div class="ms-rec-main">
+          <div class="ms-tags">
+            <span class="ms-tag {{ f.severity|tag:'sev' }}">{{ f.severity|sev_label }}</span>
+            <span class="ms-tag {{ f.category|tag:'cat' }}" title="{% if f.category_provisional %}暫用舊分類,等 AI 重新分類{% elif f.category_source == 'classifier' %}AI 分類{% elif f.category_source == 'review' %}review 標記{% endif %}">{{ f.category_label }}{% if f.category_provisional %} · 暫定{% endif %}</span>
+            {% if f.excluded %}<span class="ms-tag c-gray">誤判 · 不計分</span>
+            {% elif f.appeal_accepted %}<span class="ms-tag c-green">回覆已採納 · 不計分</span>
+            {% elif f.superseded %}<span class="ms-tag c-gray" title="同一版程式重審時被刪掉,改由那次重審的留言計分">重審已取代 · 不計分</span>
+            {% else %}<span class="ms-tag {{ f.status|tag:'thread' }}">{{ f.status|thread_label }}</span>{% endif %}
+            {% if f.escaped and f.counted %}<span class="ms-tag c-red">merge 時可能未處理</span>{% endif %}
+            {% if not f.present %}<span class="ms-tag c-gray">已從 GitLab 移除</span>{% endif %}
+          </div>
+          <p class="ms-rec-title">{% if f.gitlab_url %}<a href="{{ f.gitlab_url }}" target="_blank" rel="noopener">{{ f.title }}</a>{% else %}{{ f.title }}{% endif %}</p>
+          <ul class="ms-rec-meta">
+            <li><span class="material-symbols-outlined" aria-hidden="true">commit</span><a class="ms-link" href="{{ f.mr.web_url }}" target="_blank" rel="noopener">{{ f.mr|short_mr }}</a></li>
+            <li><span class="material-symbols-outlined" aria-hidden="true">schedule</span>{{ f.created_at|tw }}</li>
+            {% if f.file %}<li class="path"><span class="material-symbols-outlined" aria-hidden="true">description</span><code title="{{ f.file }}{% if f.line %}:{{ f.line }}{% endif %}">{{ f.file }}{% if f.line %}:{{ f.line }}{% endif %}</code></li>{% endif %}
+          </ul>
+          {% if f.via_release %}
+          <div class="ms-rec-note"><span class="material-symbols-outlined" aria-hidden="true">call_split</span>
+            <div>在 release MR 中發現 · {% if f.owner_mr and f.owner_mr.mr_id != f.mr.mr_id %}依 git blame 對應到 <a class="ms-link" href="{{ f.owner_mr.web_url }}" target="_blank" rel="noopener">{{ f.owner_mr|short_mr }}</a>{% else %}git blame 確認這段程式是這位成員寫的{% endif %}</div></div>
+          {% endif %}
+          {% if f.history %}<details class="ms-rec-history"><summary>覆核紀錄 {{ f.history|length }}</summary><ul>
+            {% for h in f.history %}<li><span class="when">{{ h.created_at|tw }} · {{ h.actor }}</span>{% if h.category %}面向改為 {{ categories|get:h.category }}{% endif %}{% if h.excluded == 1 %}標記誤判{% elif h.excluded == 0 %}恢復計分{% endif %}{% if h.reason %} —「{{ h.reason }}」{% endif %}</li>{% endfor %}
+          </ul></details>{% endif %}
+        </div>
+        <div class="ms-rec-actions">
+          <form method="post" action="{% url 'review_finding' f.note_id %}" class="ms-row">{% csrf_token %}
+            <input type="hidden" name="action" value="category"><input type="hidden" name="next" value="{{ request.get_full_path }}">
+            <label class="sr-only" for="cat-{{ f.note_id }}">改面向</label>
+            <select id="cat-{{ f.note_id }}" name="category">{% for key, label in settable_categories.items %}<option value="{{ key }}" {% if f.category == key %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+            <button type="submit">改面向</button>
+          </form>
+          {% if f.excluded %}
+          <form method="post" action="{% url 'review_finding' f.note_id %}">{% csrf_token %}
+            <input type="hidden" name="next" value="{{ request.get_full_path }}"><input type="hidden" name="action" value="include">
+            <button type="submit" class="ghost">恢復計分</button></form>
+          {% else %}
+          <details class="ms-pop"><summary>標記誤判</summary>
+            <form method="post" action="{% url 'review_finding' f.note_id %}" class="ms-row">{% csrf_token %}
+              <input type="hidden" name="next" value="{{ request.get_full_path }}"><input type="hidden" name="action" value="exclude">
+              <label class="sr-only" for="why-{{ f.note_id }}">誤判原因</label>
+              <input id="why-{{ f.note_id }}" type="text" name="reason" placeholder="為什麼是誤判(必填)" required size="18">
+              <button type="submit" class="danger">確定</button></form>
+          </details>
+          {% endif %}
+        </div>
+      </li>
+      {% endfor %}
+    </ol>
+    {% else %}<p class="ms-empty-block">沒有符合條件的 finding</p>{% endif %}
+  </section>
+</div>
+{% endblock %}

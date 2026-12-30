@@ -1,0 +1,51 @@
+# secrets — never commit (GitLab token, Slack bot token)
+config.json
+
+# personal local runbook (contains company-specific details)
+本機使用說明.md
+本機使用說明.html
+# bugs the review missed, with company-specific evidence
+review_misses.md
+deploy/local/
+
+# verdict images are the operator's own pick (may not be redistributable);
+# the per-tier folders themselves are tracked via .gitkeep
+assets/verdict/*/*
+!assets/verdict/*/.gitkeep
+
+# review history DB: per-person aggregation of findings, never commit
+sentinel.db
+sentinel.db-*
+
+# runtime state / locks / logs
+state.json
+state.tmp
+bot_state.json
+overrides.json
+overrides.lock
+.lock
+.lock-bot
+.lock-history
+.socket-alive
+/reviews/
+*.log
+*.log.*
+
+# script <-> AI engine handoff artifacts
+mr_context.json
+final_findings.json
+
+# python
+__pycache__/
+*.pyc
+*.tmp
+
+# dashboard (Django): its own venv, its own db (users/sessions), per-machine key
+dashboard/.venv/
+dashboard/dashboard.db
+dashboard/.secret_key
+dashboard/.test_sentinel.db*
+
+# browser screenshots / snapshots from UI checks
+.playwright-mcp/
+/backups/
